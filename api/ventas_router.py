@@ -1,3 +1,6 @@
+# Capa: api.
+# Qué hace: expone la confirmación de la compra (orden de venta) y la consulta de su estado.
+# Historias: HU-011 Confirmar mi compra y generar la orden de venta; HU-012 Consultar el estado de mi compra.
 """Router de Ventas."""
 from fastapi import APIRouter, Depends
 
@@ -11,21 +14,32 @@ from repository.reserva_repository import reserva_repository
 from repository.venta_repository import venta_repository
 from service.venta_service import ConsultarOrdenService, GenerarOrdenVentaService
 
+# Rutas con el prefijo /api/v1, en la etiqueta Ventas de Swagger.
 router = APIRouter(prefix="/api/v1", tags=["Ventas"])
 
 
+# Crea el servicio con las instancias únicas de los repositorios (los datos se comparten en la sesión).
 def obtener_generar_orden_venta_service() -> GenerarOrdenVentaService:
     return GenerarOrdenVentaService(venta_repository, cotizacion_repository)
 
 
+# Crea el servicio con las instancias únicas de los repositorios (los datos se comparten en la sesión).
 def obtener_consultar_orden_service() -> ConsultarOrdenService:
     return ConsultarOrdenService(venta_repository, reserva_repository, factura_repository)
 
 
+# Recibe la descripción y el JSON de ejemplo; devuelve el bloque de respuesta que muestra Swagger.
 def _ejemplo(descripcion: str, contenido: dict) -> dict:
     return {"description": descripcion, "content": {"application/json": {"example": contenido}}}
 
 
+# HU-011 Confirmar mi compra y generar la orden de venta: POST /api/v1/ventas.
+# Seguridad: requiere_rol("cliente") (candado de Authorize en Swagger).
+# Sin token o con un token alterado -> 401 "Token de acceso inválido o ausente";
+# con el token vencido -> 401 "La sesión expiró. Inicie sesión nuevamente".
+# Cuenta con otro rol -> 403 "No tiene permisos para realizar esta acción".
+# Éxito: 201 "Orden de venta generada exitosamente".
+# Errores de negocio: 400 con el mensaje de la validación (RN-31, RN-33); 404 "La cotización no existe"; 409 "La cotización ya tiene una orden de venta" (RN-32).
 @router.post(
     "/ventas",
     status_code=201,
@@ -59,13 +73,23 @@ def generar_orden_venta(
 ):
     try:
         venta = servicio.generar(usuario.get("clienteId"), datos)
+        # Respuesta exitosa: 201 "Orden de venta generada exitosamente", con success, data y message.
         return respuesta(data=venta, message="Orden de venta generada exitosamente", status_code=201)
+    # Error de negocio del servicio o del dominio -> su código HTTP y su mensaje exacto en message.
     except ErrorNegocio as error:
         return respuesta_error(error.mensaje, error.status_code, error.data)
+    # Fallo inesperado (por ejemplo del repositorio) -> 500 "No fue posible generar la orden de venta"
     except Exception:
         return respuesta_error("No fue posible generar la orden de venta", 500)
 
 
+# HU-012 Consultar el estado de mi compra: GET /api/v1/ventas/{ventaId}.
+# Seguridad: requiere_rol("cliente") (candado de Authorize en Swagger).
+# Sin token o con un token alterado -> 401 "Token de acceso inválido o ausente";
+# con el token vencido -> 401 "La sesión expiró. Inicie sesión nuevamente".
+# Cuenta con otro rol -> 403 "No tiene permisos para realizar esta acción".
+# Éxito: 200 "Orden consultada exitosamente" (RN-45).
+# Errores de negocio: 404 "La orden de venta no existe"; 403 si la orden es de otro cliente.
 @router.get(
     "/ventas/{ventaId}",
     status_code=200,
@@ -93,8 +117,11 @@ def consultar_estado_de_mi_compra(
 ):
     try:
         orden = servicio.consultar(usuario.get("clienteId"), ventaId)
+        # Respuesta exitosa: 200 "Orden consultada exitosamente" (RN-45), con success, data y message.
         return respuesta(data=orden, message="Orden consultada exitosamente")
+    # Error de negocio del servicio o del dominio -> su código HTTP y su mensaje exacto en message.
     except ErrorNegocio as error:
         return respuesta_error(error.mensaje, error.status_code, error.data)
+    # Fallo inesperado (por ejemplo del repositorio) -> 500 "No fue posible consultar la orden"
     except Exception:
         return respuesta_error("No fue posible consultar la orden", 500)

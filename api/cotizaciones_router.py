@@ -1,3 +1,7 @@
+# Capa: api.
+# Qué hace: expone la solicitud, la consulta y la respuesta de la cotización del cliente.
+# Historias: HU-008 Solicitar cotización y recibirla automáticamente; HU-009 Consultar mi cotización;
+# HU-010 Responder a mi cotización.
 """Router de Cotizaciones."""
 from fastapi import APIRouter, Depends
 
@@ -11,25 +15,31 @@ from repository.proveedor_repository import proveedor_repository
 from repository.tarifa_repository import tarifa_repository
 from service.cotizacion_service import ConsultarCotizacionService, GenerarCotizacionService, ResponderCotizacionService
 
+# Rutas con el prefijo /api/v1, en la etiqueta Cotizaciones de Swagger.
 router = APIRouter(prefix="/api/v1", tags=["Cotizaciones"])
 
 
+# Crea el servicio con las instancias únicas de los repositorios (los datos se comparten en la sesión).
 def obtener_generar_cotizacion_service() -> GenerarCotizacionService:
     return GenerarCotizacionService(cotizacion_repository, cliente_repository, proveedor_repository, tarifa_repository)
 
 
+# Crea el servicio con las instancias únicas de los repositorios (los datos se comparten en la sesión).
 def obtener_consultar_cotizacion_service() -> ConsultarCotizacionService:
     return ConsultarCotizacionService(cotizacion_repository)
 
 
+# Crea el servicio con las instancias únicas de los repositorios (los datos se comparten en la sesión).
 def obtener_responder_cotizacion_service() -> ResponderCotizacionService:
     return ResponderCotizacionService(cotizacion_repository)
 
 
+# Recibe la descripción y el JSON de ejemplo; devuelve el bloque de respuesta que muestra Swagger.
 def _ejemplo(descripcion: str, contenido: dict) -> dict:
     return {"description": descripcion, "content": {"application/json": {"example": contenido}}}
 
 
+# Detalle de ejemplo de Swagger: precio = redondeo(neto * (100 + comisión) / 100) (RN-22); aerolínea con comisión 0.
 _DETALLE_EJEMPLO = [
     {"tipoServicio": "tiquete_aereo", "proveedor": "Avianca S.A.", "tarifaNeta": 1980000, "porcentajeComision": 0,
      "precioVentaPorPasajero": 1980000},
@@ -42,6 +52,13 @@ _DETALLE_EJEMPLO = [
 ]
 
 
+# HU-008 Solicitar cotización y recibirla automáticamente: POST /api/v1/cotizaciones.
+# Seguridad: requiere_rol("cliente") (candado de Authorize en Swagger).
+# Sin token o con un token alterado -> 401 "Token de acceso inválido o ausente";
+# con el token vencido -> 401 "La sesión expiró. Inicie sesión nuevamente".
+# Cuenta con otro rol -> 403 "No tiene permisos para realizar esta acción".
+# Éxito: 201 "Cotización generada exitosamente".
+# Errores de negocio: 400 con el mensaje de la validación (RN-07, RN-09, RN-10); 404 "No hay servicios disponibles para el destino"; 409 "Uno de los servicios no tiene disponibilidad para las fechas solicitadas" (RN-20).
 @router.post(
     "/cotizaciones",
     status_code=201,
@@ -77,13 +94,23 @@ def solicitar_cotizacion(
 ):
     try:
         cotizacion = servicio.generar(usuario.get("clienteId"), datos)
+        # Respuesta exitosa: 201 "Cotización generada exitosamente", con success, data y message.
         return respuesta(data=cotizacion, message="Cotización generada exitosamente", status_code=201)
+    # Error de negocio del servicio o del dominio -> su código HTTP y su mensaje exacto en message.
     except ErrorNegocio as error:
         return respuesta_error(error.mensaje, error.status_code, error.data)
+    # Fallo inesperado (por ejemplo del repositorio) -> 500 "No fue posible generar la cotización"
     except Exception:
         return respuesta_error("No fue posible generar la cotización", 500)
 
 
+# HU-009 Consultar mi cotización: GET /api/v1/cotizaciones/{cotizacionId}.
+# Seguridad: requiere_rol("cliente") (candado de Authorize en Swagger).
+# Sin token o con un token alterado -> 401 "Token de acceso inválido o ausente";
+# con el token vencido -> 401 "La sesión expiró. Inicie sesión nuevamente".
+# Cuenta con otro rol -> 403 "No tiene permisos para realizar esta acción".
+# Éxito: 200 "Cotización consultada exitosamente" o, si está vencida (RN-28), "La cotización está vencida".
+# Errores de negocio: 404 "La cotización no existe"; 403 si la cotización es de otro cliente.
 @router.get(
     "/cotizaciones/{cotizacionId}",
     status_code=200,
@@ -115,14 +142,25 @@ def consultar_mi_cotizacion(
 ):
     try:
         cotizacion = servicio.consultar(usuario.get("clienteId"), cotizacionId)
+        # RN-28 / HU-009 Caso 2: estado vencida -> 200 "La cotización está vencida".
         mensaje = "La cotización está vencida" if cotizacion["estado"] == "vencida" else "Cotización consultada exitosamente"
+        # Respuesta exitosa: 200 "Cotización consultada exitosamente" o, si está vencida (RN-28), "La cotización está vencida", con success, data y message.
         return respuesta(data=cotizacion, message=mensaje)
+    # Error de negocio del servicio o del dominio -> su código HTTP y su mensaje exacto en message.
     except ErrorNegocio as error:
         return respuesta_error(error.mensaje, error.status_code, error.data)
+    # Fallo inesperado (por ejemplo del repositorio) -> 500 "No fue posible consultar la cotización"
     except Exception:
         return respuesta_error("No fue posible consultar la cotización", 500)
 
 
+# HU-010 Responder a mi cotización: POST /api/v1/cotizaciones/{cotizacionId}/respuesta.
+# Seguridad: requiere_rol("cliente") (candado de Authorize en Swagger).
+# Sin token o con un token alterado -> 401 "Token de acceso inválido o ausente";
+# con el token vencido -> 401 "La sesión expiró. Inicie sesión nuevamente".
+# Cuenta con otro rol -> 403 "No tiene permisos para realizar esta acción".
+# Éxito: 200 "Respuesta registrada exitosamente".
+# Errores de negocio: 400 con el mensaje de la validación (RN-26, RN-28, RN-30); 404 "La cotización no existe"; 403 si es de otro cliente.
 @router.post(
     "/cotizaciones/{cotizacionId}/respuesta",
     status_code=200,
@@ -152,8 +190,11 @@ def responder_mi_cotizacion(
 ):
     try:
         respuesta_cotizacion = servicio.responder(usuario.get("clienteId"), cotizacionId, datos)
+        # Respuesta exitosa: 200 "Respuesta registrada exitosamente", con success, data y message.
         return respuesta(data=respuesta_cotizacion, message="Respuesta registrada exitosamente")
+    # Error de negocio del servicio o del dominio -> su código HTTP y su mensaje exacto en message.
     except ErrorNegocio as error:
         return respuesta_error(error.mensaje, error.status_code, error.data)
+    # Fallo inesperado (por ejemplo del repositorio) -> 500 "No fue posible registrar la respuesta"
     except Exception:
         return respuesta_error("No fue posible registrar la respuesta", 500)

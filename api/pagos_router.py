@@ -1,3 +1,7 @@
+# Capa: api.
+# Qué hace: expone el pago en línea, el webhook de la pasarela y la consulta de pagos y saldo.
+# Historias: HU-013 Pagar mi compra en línea; HU-014 Confirmar automáticamente mi pago por PSE;
+# HU-015 Consultar mis pagos y mi saldo.
 """Router de Pagos."""
 from fastapi import APIRouter, Depends
 
@@ -17,8 +21,10 @@ from service.pago_service import (AplicarPagoAprobadoService, AutomatizarOrdenPa
                                   ProcesarNotificacionPagoService, ProcesarPagoService)
 from service.pasarela_service import clave_notificaciones, pasarela_pagos
 
+# Rutas con el prefijo /api/v1, en la etiqueta Pagos de Swagger.
 router = APIRouter(prefix="/api/v1", tags=["Pagos"])
 
+# HU-013: código HTTP y mensaje según el resultado del servicio.
 MENSAJES_PAGO = {
     "aprobado": (201, "Pago aprobado exitosamente"),
     "pendiente": (201, "Pago en proceso. Complete la operación en su banco"),
@@ -26,36 +32,50 @@ MENSAJES_PAGO = {
 }
 
 
+# HU-013 y HU-014: arma el servicio que aplica un pago aprobado y la automatización de la orden pagada
+# (liquidación, reserva y factura) con las instancias únicas de los repositorios.
 def _aplicar_pago_aprobado_service() -> AplicarPagoAprobadoService:
     automatizacion = AutomatizarOrdenPagadaService(liquidacion_repository, reserva_repository, factura_repository,
                                                    cotizacion_repository, tarifa_repository, cliente_repository)
     return AplicarPagoAprobadoService(venta_repository, automatizacion)
 
 
+# Crea el servicio con las instancias únicas de los repositorios (los datos se comparten en la sesión).
 def obtener_procesar_pago_service() -> ProcesarPagoService:
     return ProcesarPagoService(venta_repository, pago_repository, reserva_repository, factura_repository,
                                pasarela_pagos, _aplicar_pago_aprobado_service())
 
 
+# HU-014: crea el servicio con las instancias únicas de los repositorios (los datos se comparten en la sesión). Incluye la clave para validar la firma.
 def obtener_procesar_notificacion_pago_service() -> ProcesarNotificacionPagoService:
     return ProcesarNotificacionPagoService(venta_repository, pago_repository, reserva_repository, factura_repository,
                                            _aplicar_pago_aprobado_service(), clave_notificaciones())
 
 
+# Crea el servicio con las instancias únicas de los repositorios (los datos se comparten en la sesión).
 def obtener_consultar_pagos_service() -> ConsultarPagosService:
     return ConsultarPagosService(venta_repository, pago_repository)
 
 
+# Recibe la descripción y el JSON de ejemplo; devuelve el bloque de respuesta que muestra Swagger.
 def _ejemplo(descripcion: str, contenido: dict) -> dict:
     return {"description": descripcion, "content": {"application/json": {"example": contenido}}}
 
 
+# HU-013: pago de ejemplo de Swagger (abono de 5.000.000 a VEN-00012).
 _PAGO_APROBADO = {
     "pagoId": "PAG-00021", "ventaId": "VEN-00012", "transaccionId": "TRX-5580002", "medioPago": "tarjeta_credito",
     "monto": 5000000, "estado": "aprobado", "saldoPendiente": 3081600, "estadoOrden": "pago_parcial",
     "reservaConfirmada": False, "facturaGenerada": False, "fechaPago": "2026-11-11T10:15:00-05:00"}
 
 
+# HU-013 Pagar mi compra en línea: POST /api/v1/pagos.
+# Seguridad: requiere_rol("cliente") (candado de Authorize en Swagger).
+# Sin token o con un token alterado -> 401 "Token de acceso inválido o ausente";
+# con el token vencido -> 401 "La sesión expiró. Inicie sesión nuevamente".
+# Cuenta con otro rol -> 403 "No tiene permisos para realizar esta acción".
+# Éxito: 201 "Pago aprobado exitosamente"; PSE -> 201 "Pago en proceso. Complete la operación en su banco"; clave repetida -> 200 "El pago ya fue procesado con esta clave de idempotencia".
+# Errores de negocio: 400 (validación y monto); 402 rechazado; 404 orden inexistente; 409 orden pagada o clave usada; 503 pasarela caída.
 @router.post(
     "/pagos",
     status_code=201,
@@ -105,19 +125,30 @@ def pagar_mi_compra_en_linea(
 ):
     try:
         resultado, pago = servicio.procesar(usuario.get("clienteId"), datos)
+        # HU-013: aprobado y pendiente -> 201; repetido -> 200 (ver MENSAJES_PAGO).
         codigo, mensaje = MENSAJES_PAGO[resultado]
+        # Respuesta exitosa: 201 "Pago aprobado exitosamente"; PSE -> 201 "Pago en proceso. Complete la operación en su banco"; clave repetida -> 200 "El pago ya fue procesado con esta clave de idempotencia", con success, data y message.
         return respuesta(data=pago, message=mensaje, status_code=codigo)
+    # Error de negocio del servicio o del dominio -> su código HTTP y su mensaje exacto en message.
     except ErrorNegocio as error:
         return respuesta_error(error.mensaje, error.status_code, error.data)
+    # Fallo inesperado (por ejemplo del repositorio) -> 500 "No fue posible procesar el pago"
     except Exception:
         return respuesta_error("No fue posible procesar el pago", 500)
 
 
+# HU-014: resultado de ejemplo de Swagger (aprobación del PSE que deja pagada VEN-00012).
 _NOTIFICACION_APROBADA = {
     "pagoId": "PAG-00022", "transaccionId": "TRX-5580003", "estadoPago": "aprobado", "saldoPendiente": 0,
     "estadoOrden": "pagada", "reservaConfirmada": True, "facturaGenerada": True}
 
 
+# HU-014 Confirmar automáticamente mi pago por PSE: POST /api/v1/pagos/notificaciones.
+# Seguridad: no usa el token del cliente; lo invoca la pasarela y se autentica con la firma HMAC-SHA256.
+# Sin firma -> 401 "La firma de la notificación es obligatoria"; firma inválida -> 401
+# "La firma de la notificación no es válida".
+# Éxito: 200 "Notificación procesada exitosamente"; repetida -> 200 "La notificación ya fue procesada".
+# Errores de negocio: 400 (campos, estado o monto distinto); 401 firma; 404 "La transacción no existe".
 @router.post(
     "/pagos/notificaciones",
     status_code=200,
@@ -150,14 +181,25 @@ def confirmar_automaticamente_mi_pago_por_pse(
 ):
     try:
         aplicada, resultado = servicio.procesar(datos)
+        # HU-014 Caso 2: si el pago ya no estaba pendiente -> "La notificación ya fue procesada".
         mensaje = "Notificación procesada exitosamente" if aplicada else "La notificación ya fue procesada"
+        # Respuesta exitosa: 200 "Notificación procesada exitosamente"; repetida -> 200 "La notificación ya fue procesada", con success, data y message.
         return respuesta(data=resultado, message=mensaje)
+    # Error de negocio del servicio o del dominio -> su código HTTP y su mensaje exacto en message.
     except ErrorNegocio as error:
         return respuesta_error(error.mensaje, error.status_code, error.data)
+    # Fallo inesperado (por ejemplo del repositorio) -> 500 "No fue posible procesar la notificación"
     except Exception:
         return respuesta_error("No fue posible procesar la notificación", 500)
 
 
+# HU-015 Consultar mis pagos y mi saldo: GET /api/v1/ventas/{ventaId}/pagos.
+# Seguridad: requiere_rol("cliente") (candado de Authorize en Swagger).
+# Sin token o con un token alterado -> 401 "Token de acceso inválido o ausente";
+# con el token vencido -> 401 "La sesión expiró. Inicie sesión nuevamente".
+# Cuenta con otro rol -> 403 "No tiene permisos para realizar esta acción".
+# Éxito: 200 "Pagos consultados exitosamente"; sin pagos -> 200 "La orden no tiene pagos registrados".
+# Errores de negocio: 404 "La orden de venta no existe"; 403 si la orden es de otro cliente.
 @router.get(
     "/ventas/{ventaId}/pagos",
     status_code=200,
@@ -192,9 +234,13 @@ def consultar_mis_pagos_y_mi_saldo(
 ):
     try:
         resultado = servicio.consultar(usuario.get("clienteId"), ventaId)
+        # HU-015 Caso 2: lista vacía -> "La orden no tiene pagos registrados" (saldoPendiente = valorTotal).
         mensaje = "Pagos consultados exitosamente" if resultado["pagos"] else "La orden no tiene pagos registrados"
+        # Respuesta exitosa: 200 "Pagos consultados exitosamente"; sin pagos -> 200 "La orden no tiene pagos registrados", con success, data y message.
         return respuesta(data=resultado, message=mensaje)
+    # Error de negocio del servicio o del dominio -> su código HTTP y su mensaje exacto en message.
     except ErrorNegocio as error:
         return respuesta_error(error.mensaje, error.status_code, error.data)
+    # Fallo inesperado (por ejemplo del repositorio) -> 500 "No fue posible consultar los pagos"
     except Exception:
         return respuesta_error("No fue posible consultar los pagos", 500)

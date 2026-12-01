@@ -1,3 +1,6 @@
+# Capa: api.
+# Qué hace: expone el registro de consultas posventa (cliente) y la respuesta del asesor.
+# Historias: HU-018 Registrar una consulta posventa; HU-019 Responder y cerrar una consulta posventa.
 """Router de Posventa."""
 from fastapi import APIRouter, Depends
 
@@ -9,21 +12,32 @@ from repository.consulta_repository import consulta_repository
 from repository.venta_repository import venta_repository
 from service.posventa_service import RegistrarConsultaService, ResponderConsultaService
 
+# Rutas con el prefijo /api/v1, en la etiqueta Posventa de Swagger.
 router = APIRouter(prefix="/api/v1", tags=["Posventa"])
 
 
+# Crea el servicio con las instancias únicas de los repositorios (los datos se comparten en la sesión).
 def obtener_registrar_consulta_service() -> RegistrarConsultaService:
     return RegistrarConsultaService(venta_repository, consulta_repository)
 
 
+# HU-019: usa la misma instancia de consulta_repository que HU-018.
 def obtener_responder_consulta_service() -> ResponderConsultaService:
     return ResponderConsultaService(consulta_repository)
 
 
+# Recibe la descripción y el JSON de ejemplo; devuelve el bloque de respuesta que muestra Swagger.
 def _ejemplo(descripcion: str, contenido: dict) -> dict:
     return {"description": descripcion, "content": {"application/json": {"example": contenido}}}
 
 
+# HU-018 Registrar una consulta posventa: POST /api/v1/posventa/consultas.
+# Seguridad: requiere_rol("cliente") (candado de Authorize en Swagger).
+# Sin token o con un token alterado -> 401 "Token de acceso inválido o ausente";
+# con el token vencido -> 401 "La sesión expiró. Inicie sesión nuevamente".
+# Cuenta con otro rol -> 403 "No tiene permisos para realizar esta acción".
+# Éxito: 201 "Consulta registrada exitosamente" (RN-83, RN-85).
+# Errores de negocio: 400 con el mensaje de la validación (RN-81); 404 "La orden de venta no existe"; 403 si la orden es de otro cliente.
 @router.post(
     "/posventa/consultas",
     status_code=201,
@@ -55,13 +69,23 @@ def registrar_consulta_posventa(
 ):
     try:
         consulta = servicio.registrar(usuario.get("clienteId"), datos)
+        # Respuesta exitosa: 201 "Consulta registrada exitosamente" (RN-83, RN-85), con success, data y message.
         return respuesta(data=consulta, message="Consulta registrada exitosamente", status_code=201)
+    # Error de negocio del servicio o del dominio -> su código HTTP y su mensaje exacto en message.
     except ErrorNegocio as error:
         return respuesta_error(error.mensaje, error.status_code, error.data)
+    # Fallo inesperado (por ejemplo del repositorio) -> 500 "No fue posible registrar la consulta"
     except Exception:
         return respuesta_error("No fue posible registrar la consulta", 500)
 
 
+# HU-019 Responder y cerrar una consulta posventa: PATCH /api/v1/posventa/consultas/{consultaId}.
+# Seguridad: requiere_rol("asesor") (candado de Authorize en Swagger).
+# Sin token o con un token alterado -> 401 "Token de acceso inválido o ausente";
+# con el token vencido -> 401 "La sesión expiró. Inicie sesión nuevamente".
+# Cuenta con otro rol -> 403 "No tiene permisos para realizar esta acción".
+# Éxito: 200 "Consulta cerrada exitosamente" (cerrar = true) o "Respuesta registrada exitosamente" (cerrar = false).
+# Errores de negocio: 400 "La consulta ya está cerrada" o validación; 404 "La consulta no existe".
 @router.patch(
     "/posventa/consultas/{consultaId}",
     status_code=200,
@@ -98,9 +122,14 @@ def responder_consulta_posventa(
 ):
     try:
         consulta = servicio.responder(consultaId, datos)
+        # HU-019: el mensaje depende del estado final: cerrada -> "Consulta cerrada exitosamente";
+        # en_atencion -> "Respuesta registrada exitosamente".
         mensaje = "Consulta cerrada exitosamente" if consulta["estado"] == "cerrada" else "Respuesta registrada exitosamente"
+        # Respuesta exitosa: 200 "Consulta cerrada exitosamente" (cerrar = true) o "Respuesta registrada exitosamente" (cerrar = false), con success, data y message.
         return respuesta(data=consulta, message=mensaje)
+    # Error de negocio del servicio o del dominio -> su código HTTP y su mensaje exacto en message.
     except ErrorNegocio as error:
         return respuesta_error(error.mensaje, error.status_code, error.data)
+    # Fallo inesperado (por ejemplo del repositorio) -> 500 "No fue posible responder la consulta"
     except Exception:
         return respuesta_error("No fue posible responder la consulta", 500)

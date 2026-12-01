@@ -1,3 +1,6 @@
+# Capa: api.
+# Qué hace: expone la consulta de la reserva confirmada.
+# Historias: HU-016 Consultar mi reserva confirmada.
 """Router de Reservas."""
 from fastapi import APIRouter, Depends
 
@@ -8,17 +11,27 @@ from repository.reserva_repository import reserva_repository
 from repository.venta_repository import venta_repository
 from service.reserva_service import ConsultarReservaService
 
+# Rutas con el prefijo /api/v1, en la etiqueta Reservas de Swagger.
 router = APIRouter(prefix="/api/v1", tags=["Reservas"])
 
 
+# Crea el servicio con las instancias únicas de los repositorios (los datos se comparten en la sesión).
 def obtener_consultar_reserva_service() -> ConsultarReservaService:
     return ConsultarReservaService(venta_repository, reserva_repository)
 
 
+# Recibe la descripción y el JSON de ejemplo; devuelve el bloque de respuesta que muestra Swagger.
 def _ejemplo(descripcion: str, contenido: dict) -> dict:
     return {"description": descripcion, "content": {"application/json": {"example": contenido}}}
 
 
+# HU-016 Consultar mi reserva confirmada: GET /api/v1/ventas/{ventaId}/reserva.
+# Seguridad: requiere_rol("cliente") (candado de Authorize en Swagger).
+# Sin token o con un token alterado -> 401 "Token de acceso inválido o ausente";
+# con el token vencido -> 401 "La sesión expiró. Inicie sesión nuevamente".
+# Cuenta con otro rol -> 403 "No tiene permisos para realizar esta acción".
+# Éxito: 200 "Reserva consultada exitosamente" (RN-61, RN-62).
+# Errores de negocio: 404 "La orden de venta no existe"; 403 si la orden es de otro cliente; 409 "La reserva se confirma cuando la orden esté pagada en su totalidad".
 @router.get(
     "/ventas/{ventaId}/reserva",
     status_code=200,
@@ -52,8 +65,11 @@ def consultar_mi_reserva_confirmada(
 ):
     try:
         reserva = servicio.consultar(usuario.get("clienteId"), ventaId)
+        # Respuesta exitosa: 200 "Reserva consultada exitosamente" (RN-61, RN-62), con success, data y message.
         return respuesta(data=reserva, message="Reserva consultada exitosamente")
+    # Error de negocio del servicio o del dominio -> su código HTTP y su mensaje exacto en message.
     except ErrorNegocio as error:
         return respuesta_error(error.mensaje, error.status_code, error.data)
+    # Fallo inesperado (por ejemplo del repositorio) -> 500 "No fue posible consultar la reserva"
     except Exception:
         return respuesta_error("No fue posible consultar la reserva", 500)
