@@ -1,3 +1,7 @@
+# Capa: api.
+# Qué hace: expone el registro y el cambio de estado de proveedores y la consulta del catálogo.
+# Historias: HU-005 Registrar un proveedor con su comisión pactada; HU-006 Desactivar o reactivar un proveedor;
+# HU-007 Consultar servicios disponibles por destino.
 """Router de Proveedores y catálogo."""
 from datetime import date
 
@@ -12,25 +16,37 @@ from repository.tarifa_repository import tarifa_repository
 from service.catalogo_service import ConsultarCatalogoService
 from service.proveedor_service import CambiarEstadoProveedorService, RegistrarProveedorService
 
+# Rutas con el prefijo /api/v1, en la etiqueta Proveedores y catálogo de Swagger.
 router = APIRouter(prefix="/api/v1", tags=["Proveedores y catálogo"])
 
 
+# Crea el servicio con las instancias únicas de los repositorios (los datos se comparten en la sesión).
 def obtener_registrar_proveedor_service() -> RegistrarProveedorService:
     return RegistrarProveedorService(proveedor_repository)
 
 
+# Crea el servicio con las instancias únicas de los repositorios (los datos se comparten en la sesión).
 def obtener_cambiar_estado_proveedor_service() -> CambiarEstadoProveedorService:
     return CambiarEstadoProveedorService(proveedor_repository)
 
 
+# Crea el servicio con las instancias únicas de los repositorios (los datos se comparten en la sesión).
 def obtener_consultar_catalogo_service() -> ConsultarCatalogoService:
     return ConsultarCatalogoService(tarifa_repository, proveedor_repository)
 
 
+# Recibe la descripción y el JSON de ejemplo; devuelve el bloque de respuesta que muestra Swagger.
 def _ejemplo(descripcion: str, contenido: dict) -> dict:
     return {"description": descripcion, "content": {"application/json": {"example": contenido}}}
 
 
+# HU-005 Registrar un proveedor con su comisión pactada: POST /api/v1/proveedores.
+# Seguridad: requiere_rol("administradora") (candado de Authorize en Swagger).
+# Sin token o con un token alterado -> 401 "Token de acceso inválido o ausente";
+# con el token vencido -> 401 "La sesión expiró. Inicie sesión nuevamente".
+# Cuenta con otro rol -> 403 "No tiene permisos para realizar esta acción".
+# Éxito: 201 "Proveedor registrado exitosamente".
+# Errores de negocio: 400 con el mensaje de la validación (RN-22); 409 "El proveedor ya se encuentra registrado".
 @router.post(
     "/proveedores",
     status_code=201,
@@ -59,13 +75,23 @@ def registrar_proveedor(
 ):
     try:
         proveedor = servicio.registrar(datos)
+        # Respuesta exitosa: 201 "Proveedor registrado exitosamente", con success, data y message.
         return respuesta(data=proveedor, message="Proveedor registrado exitosamente", status_code=201)
+    # Error de negocio del servicio o del dominio -> su código HTTP y su mensaje exacto en message.
     except ErrorNegocio as error:
         return respuesta_error(error.mensaje, error.status_code, error.data)
+    # Fallo inesperado (por ejemplo del repositorio) -> 500 "No fue posible registrar el proveedor"
     except Exception:
         return respuesta_error("No fue posible registrar el proveedor", 500)
 
 
+# HU-006 Desactivar o reactivar un proveedor: PATCH /api/v1/proveedores/{proveedorId}/estado.
+# Seguridad: requiere_rol("administradora") (candado de Authorize en Swagger).
+# Sin token o con un token alterado -> 401 "Token de acceso inválido o ausente";
+# con el token vencido -> 401 "La sesión expiró. Inicie sesión nuevamente".
+# Cuenta con otro rol -> 403 "No tiene permisos para realizar esta acción".
+# Éxito: 200 "Proveedor desactivado exitosamente" o "Proveedor reactivado exitosamente".
+# Errores de negocio: 400 con el mensaje de la validación; 404 "El proveedor no se encuentra registrado".
 @router.patch(
     "/proveedores/{proveedorId}/estado",
     status_code=200,
@@ -94,14 +120,24 @@ def cambiar_estado_proveedor(
 ):
     try:
         proveedor = servicio.cambiar_estado(proveedorId, datos)
+        # HU-006: el mensaje depende del estado final: inactivo -> "Proveedor desactivado exitosamente";
+        # activo -> "Proveedor reactivado exitosamente".
         mensaje = "Proveedor desactivado exitosamente" if proveedor["estado"] == "inactivo" else "Proveedor reactivado exitosamente"
+        # Respuesta exitosa: 200 "Proveedor desactivado exitosamente" o "Proveedor reactivado exitosamente", con success, data y message.
         return respuesta(data=proveedor, message=mensaje)
+    # Error de negocio del servicio o del dominio -> su código HTTP y su mensaje exacto en message.
     except ErrorNegocio as error:
         return respuesta_error(error.mensaje, error.status_code, error.data)
+    # Fallo inesperado (por ejemplo del repositorio) -> 500 "No fue posible cambiar el estado del proveedor"
     except Exception:
         return respuesta_error("No fue posible cambiar el estado del proveedor", 500)
 
 
+# HU-007 Consultar servicios disponibles por destino: GET /api/v1/catalogo/servicios?destino=...&fechaInicio=...&fechaFin=....
+# Seguridad: endpoint público (no exige token). Parámetros faltantes o fechas mal escritas -> 400
+# (manejador de main.py), por ejemplo "El campo 'fechaInicio' debe ser una fecha con formato AAAA-MM-DD".
+# Éxito: 200 "Servicios consultados exitosamente" (RN-13 proveedores activos, RN-20 disponibilidad).
+# Errores de negocio: 400 "La fecha de fin no puede ser anterior a la fecha de inicio"; 404 "No hay servicios disponibles para el destino".
 @router.get(
     "/catalogo/servicios",
     status_code=200,
@@ -134,8 +170,11 @@ def consultar_servicios_por_destino(
 ):
     try:
         catalogo = servicio.consultar(destino, fechaInicio, fechaFin)
+        # Respuesta exitosa: 200 "Servicios consultados exitosamente" (RN-13 proveedores activos, RN-20 disponibilidad), con success, data y message.
         return respuesta(data=catalogo, message="Servicios consultados exitosamente")
+    # Error de negocio del servicio o del dominio -> su código HTTP y su mensaje exacto en message.
     except ErrorNegocio as error:
         return respuesta_error(error.mensaje, error.status_code, error.data)
+    # Fallo inesperado (por ejemplo del repositorio) -> 500 "No fue posible consultar los servicios"
     except Exception:
         return respuesta_error("No fue posible consultar los servicios", 500)
