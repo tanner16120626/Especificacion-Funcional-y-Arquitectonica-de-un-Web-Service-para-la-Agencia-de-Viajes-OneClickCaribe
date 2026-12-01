@@ -1,3 +1,6 @@
+# Capa: api.
+# Qué hace: expone la consulta de la factura de la orden.
+# Historias: HU-017 Consultar mi factura.
 """Router de Facturación."""
 from fastapi import APIRouter, Depends
 
@@ -8,17 +11,27 @@ from repository.factura_repository import factura_repository
 from repository.venta_repository import venta_repository
 from service.factura_service import ConsultarFacturaService
 
+# Rutas con el prefijo /api/v1, en la etiqueta Facturación de Swagger.
 router = APIRouter(prefix="/api/v1", tags=["Facturación"])
 
 
+# Crea el servicio con las instancias únicas de los repositorios (los datos se comparten en la sesión).
 def obtener_consultar_factura_service() -> ConsultarFacturaService:
     return ConsultarFacturaService(venta_repository, factura_repository)
 
 
+# Recibe la descripción y el JSON de ejemplo; devuelve el bloque de respuesta que muestra Swagger.
 def _ejemplo(descripcion: str, contenido: dict) -> dict:
     return {"description": descripcion, "content": {"application/json": {"example": contenido}}}
 
 
+# HU-017 Consultar mi factura: GET /api/v1/ventas/{ventaId}/factura.
+# Seguridad: requiere_rol("cliente") (candado de Authorize en Swagger).
+# Sin token o con un token alterado -> 401 "Token de acceso inválido o ausente";
+# con el token vencido -> 401 "La sesión expiró. Inicie sesión nuevamente".
+# Cuenta con otro rol -> 403 "No tiene permisos para realizar esta acción".
+# Éxito: 200 "Factura consultada exitosamente" (RN-51, RN-53, RN-57).
+# Errores de negocio: 404 "La orden de venta no existe"; 403 si la orden es de otro cliente; 409 "La factura se genera cuando la orden esté pagada en su totalidad".
 @router.get(
     "/ventas/{ventaId}/factura",
     status_code=200,
@@ -50,8 +63,11 @@ def consultar_mi_factura(
 ):
     try:
         factura = servicio.consultar(usuario.get("clienteId"), ventaId)
+        # Respuesta exitosa: 200 "Factura consultada exitosamente" (RN-51, RN-53, RN-57), con success, data y message.
         return respuesta(data=factura, message="Factura consultada exitosamente")
+    # Error de negocio del servicio o del dominio -> su código HTTP y su mensaje exacto en message.
     except ErrorNegocio as error:
         return respuesta_error(error.mensaje, error.status_code, error.data)
+    # Fallo inesperado (por ejemplo del repositorio) -> 500 "No fue posible consultar la factura"
     except Exception:
         return respuesta_error("No fue posible consultar la factura", 500)

@@ -1,3 +1,6 @@
+# Capa: api.
+# Qué hace: expone el registro, la consulta del perfil y la actualización del contacto del cliente.
+# Historias: HU-001 Registrarme en el portal; HU-003 Consultar mi perfil; HU-004 Actualizar mis datos de contacto.
 """Router de clientes."""
 from fastapi import APIRouter, Depends
 
@@ -8,25 +11,34 @@ from domain.errores import ErrorNegocio
 from repository.cliente_repository import cliente_repository
 from service.cliente_service import ActualizarContactoService, ClienteService, ConsultarClienteService
 
+# Rutas con el prefijo /api/v1, en la etiqueta Clientes de Swagger.
 router = APIRouter(prefix="/api/v1", tags=["Clientes"])
 
 
+# Crea el servicio con las instancias únicas de los repositorios (los datos se comparten en la sesión).
 def obtener_cliente_service() -> ClienteService:
     return ClienteService(cliente_repository)
 
 
+# Crea el servicio con las instancias únicas de los repositorios (los datos se comparten en la sesión).
 def obtener_consultar_cliente_service() -> ConsultarClienteService:
     return ConsultarClienteService(cliente_repository)
 
 
+# Crea el servicio con las instancias únicas de los repositorios (los datos se comparten en la sesión).
 def obtener_actualizar_contacto_service() -> ActualizarContactoService:
     return ActualizarContactoService(cliente_repository)
 
 
+# Recibe la descripción y el JSON de ejemplo; devuelve el bloque de respuesta que muestra Swagger.
 def _ejemplo(descripcion: str, contenido: dict) -> dict:
     return {"description": descripcion, "content": {"application/json": {"example": contenido}}}
 
 
+# HU-001 Registrarme en el portal: POST /api/v1/clientes.
+# Seguridad: endpoint público (no exige token).
+# Éxito: 201 "Cliente registrado exitosamente".
+# Errores de negocio: 400 con el mensaje de la validación (RN-01, RN-04); 409 "El cliente ya se encuentra registrado" (RN-05).
 @router.post(
     "/clientes",
     status_code=201,
@@ -48,13 +60,23 @@ def _ejemplo(descripcion: str, contenido: dict) -> dict:
 def registrar_cliente(datos: ClienteCreate, servicio: ClienteService = Depends(obtener_cliente_service)):
     try:
         cliente = servicio.registrar(datos)
+        # Respuesta exitosa: 201 "Cliente registrado exitosamente", con success, data y message.
         return respuesta(data=cliente, message="Cliente registrado exitosamente", status_code=201)
+    # Error de negocio del servicio o del dominio -> su código HTTP y su mensaje exacto en message.
     except ErrorNegocio as error:
         return respuesta_error(error.mensaje, error.status_code, error.data)
+    # Fallo inesperado (por ejemplo del repositorio) -> 500 "No fue posible registrar el cliente"
     except Exception:
         return respuesta_error("No fue posible registrar el cliente", 500)
 
 
+# HU-003 Consultar mi perfil: GET /api/v1/clientes/me.
+# Seguridad: requiere_rol("cliente") (candado de Authorize en Swagger).
+# Sin token o con un token alterado -> 401 "Token de acceso inválido o ausente";
+# con el token vencido -> 401 "La sesión expiró. Inicie sesión nuevamente".
+# Cuenta con otro rol -> 403 "No tiene permisos para realizar esta acción".
+# Éxito: 200 "Cliente consultado exitosamente" (el cliente sale del token, nunca de la URL).
+# Errores de negocio: 404 "El cliente no se encuentra registrado".
 @router.get(
     "/clientes/me",
     status_code=200,
@@ -78,13 +100,23 @@ def consultar_mi_perfil(
 ):
     try:
         cliente = servicio.consultar(usuario.get("clienteId"))
+        # Respuesta exitosa: 200 "Cliente consultado exitosamente" (el cliente sale del token, nunca de la URL), con success, data y message.
         return respuesta(data=cliente, message="Cliente consultado exitosamente")
+    # Error de negocio del servicio o del dominio -> su código HTTP y su mensaje exacto en message.
     except ErrorNegocio as error:
         return respuesta_error(error.mensaje, error.status_code, error.data)
+    # Fallo inesperado (por ejemplo del repositorio) -> 500 "No fue posible consultar el cliente"
     except Exception:
         return respuesta_error("No fue posible consultar el cliente", 500)
 
 
+# HU-004 Actualizar mis datos de contacto: PATCH /api/v1/clientes/me.
+# Seguridad: requiere_rol("cliente") (candado de Authorize en Swagger).
+# Sin token o con un token alterado -> 401 "Token de acceso inválido o ausente";
+# con el token vencido -> 401 "La sesión expiró. Inicie sesión nuevamente".
+# Cuenta con otro rol -> 403 "No tiene permisos para realizar esta acción".
+# Éxito: 200 "Datos de contacto actualizados exitosamente".
+# Errores de negocio: 400 con el mensaje de la validación (RN-04); 404 "El cliente no se encuentra registrado"; 409 "El correo ya está registrado por otro cliente".
 @router.patch(
     "/clientes/me",
     status_code=200,
@@ -114,8 +146,11 @@ def actualizar_mis_datos_de_contacto(
 ):
     try:
         contacto = servicio.actualizar(usuario.get("clienteId"), datos)
+        # Respuesta exitosa: 200 "Datos de contacto actualizados exitosamente", con success, data y message.
         return respuesta(data=contacto, message="Datos de contacto actualizados exitosamente")
+    # Error de negocio del servicio o del dominio -> su código HTTP y su mensaje exacto en message.
     except ErrorNegocio as error:
         return respuesta_error(error.mensaje, error.status_code, error.data)
+    # Fallo inesperado (por ejemplo del repositorio) -> 500 "No fue posible actualizar los datos de contacto"
     except Exception:
         return respuesta_error("No fue posible actualizar los datos de contacto", 500)
